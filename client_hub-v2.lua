@@ -1,531 +1,661 @@
--- Client Hub v2 (Fluent UI + Mobile Toggle + Paced Auto Gift + Config Controls)
-local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
-local SaveManager = loadstring(game:HttpGet("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/Addons/SaveManager.lua"))()
-local InterfaceManager = loadstring(game:HttpGet("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/Addons/InterfaceManager.lua"))()
+--=========================================================
+--  OLLIE'S BENCH v3.2  •  AIMBOT + ESP
+--  Always-on aimbot  •  Sticky target  •  Range lock
+--  FOV offset fix  •  Mobile-first
+--=========================================================
 
-local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
-local LocalPlayer = Players.LocalPlayer
+local Players      = game:GetService("Players")
+local RunService   = game:GetService("RunService")
+local Workspace    = game:GetService("Workspace")
+local CoreGui      = game:GetService("CoreGui")
+local UIS          = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService  = game:GetService("HttpService")
+local Camera       = Workspace.CurrentCamera
+local LP           = Players.LocalPlayer
 
-local Window = Fluent:CreateWindow({
-    Title = "Client Hub v2",
-    SubTitle = "Fluent UI • Paced Client Edition",
-    TabWidth = 165,
-    Size = UDim2.fromOffset(600, 480),
-    Acrylic = true,
-    Theme = "Dark",
-    MinimizeKey = Enum.KeyCode.LeftControl
-})
+local VERSION     = "v3.2"
+local CONFIG_FILE = "ollie_bench_v32.json"
 
-local Tabs = {
-    Main = Window:AddTab({ Title = "Main", Icon = "home" }),
-    Teleport = Window:AddTab({ Title = "Teleport", Icon = "map-pin" }),
-    Auto = Window:AddTab({ Title = "Auto", Icon = "repeat" }),
-    Settings = Window:AddTab({ Title = "Settings", Icon = "settings" })
+--=========================================================
+--  THEME
+--=========================================================
+local Theme = {
+    bg      = Color3.fromRGB(13, 13, 20),
+    panel   = Color3.fromRGB(20, 20, 30),
+    panel2  = Color3.fromRGB(28, 28, 42),
+    accent  = Color3.fromRGB(124, 106, 255),
+    accent2 = Color3.fromRGB(182, 107, 255),
+    text    = Color3.fromRGB(232, 232, 245),
+    sub     = Color3.fromRGB(136, 136, 160),
+    success = Color3.fromRGB(74, 222, 128),
+    danger  = Color3.fromRGB(248, 113, 113),
+    border  = Color3.fromRGB(42, 42, 64),
 }
 
--- ================== MOBILE TOGGLE (DRAG-SAFE, NO ACCIDENTAL MINIMIZE) ==================
-local mobileVisible = true
-local mobileButtonRef = nil
+--=========================================================
+--  CONFIG
+--=========================================================
+local Config = {
+    Aimbot = {
+        Enabled     = false,
+        FOV         = 150,
+        Smoothness  = 0.12,
+        LockHead    = true,
+        TeamCheck   = true,
+        VisibleOnly = false,
+        Prediction  = 0.18,
+        ShowFOV     = true,
+        ShowTarget  = true,
+        MinRange    = 1,      -- studs (ต่ำสุด)
+        MaxRange    = 100,    -- studs (~28m)
+    },
+    ESP = {
+        Enabled   = true,
+        Box       = true,
+        BoxFilled = false,
+        Name      = true,
+        Distance  = true,
+        Health    = true,
+        Tracer    = false,
+        Skeleton  = false,
+        HeadDot   = false,
+        Weapon    = false,
+    },
+    Misc = {
+        AntiAFK    = true,
+        FPS        = true,
+        FOVOffsetX = 0,
+        FOVOffsetY = 0,
+    },
+}
 
-local function setMobileToggleState(isOpen)
-    mobileVisible = isOpen
-    if mobileButtonRef then
-        mobileButtonRef.BackgroundColor3 = isOpen and Color3.fromRGB(32, 36, 46) or Color3.fromRGB(58, 120, 220)
-        mobileButtonRef.Text = isOpen and "HUB" or "OPEN"
+local State = {
+    currentTarget = nil,
+    stickyTarget  = nil,
+    fps           = 0,
+    frameCount    = 0,
+    lastFPSUpdate = 0,
+    hasFileIO     = false,
+}
+
+--=========================================================
+--  UTILS
+--=========================================================
+local function tween(obj, props, t, easing)
+    local info = TweenInfo.new(t or 0.18, easing or Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local tw = TweenService:Create(obj, info, props)
+    tw:Play()
+    return tw
+end
+
+local function safeParent(obj)
+    local ok = pcall(function() obj.Parent = CoreGui end)
+    if not ok then
+        pcall(function() obj.Parent = LP:WaitForChild("PlayerGui") end)
     end
 end
 
-local function CreateMobileToggle()
-    local playerGui = LocalPlayer:WaitForChild("PlayerGui")
-    local existing = playerGui:FindFirstChild("HubMobileToggle")
-    if existing then existing:Destroy() end
+local function getCenter()
+    return Vector2.new(
+        Camera.ViewportSize.X / 2 + Config.Misc.FOVOffsetX,
+        Camera.ViewportSize.Y / 2 + Config.Misc.FOVOffsetY
+    )
+end
 
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "HubMobileToggle"
-    gui.ResetOnSpawn = false
-    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-    gui.DisplayOrder = 50
-    gui.Parent = playerGui
+--=========================================================
+--  FOV CIRCLE
+--=========================================================
+local FOVCircle = Drawing.new("Circle")
+FOVCircle.Thickness = 1.5
+FOVCircle.NumSides  = 72
+FOVCircle.Color     = Theme.accent
+FOVCircle.Filled    = false
+FOVCircle.Visible   = false
 
-    local button = Instance.new("TextButton")
-    button.Name = "ToggleBtn"
-    button.Size = UDim2.fromOffset(58, 58)
-    button.Position = UDim2.new(0, 14, 0.5, -29)
-    button.BackgroundColor3 = Color3.fromRGB(32, 36, 46)
-    button.TextColor3 = Color3.fromRGB(245, 247, 250)
-    button.Font = Enum.Font.GothamBold
-    button.TextSize = 13
-    button.Text = "HUB"
-    button.AutoButtonColor = true
-    button.Active = true
-    button.Parent = gui
-    mobileButtonRef = button
+local TargetRing = Drawing.new("Circle")
+TargetRing.Thickness = 2
+TargetRing.NumSides  = 48
+TargetRing.Color     = Theme.success
+TargetRing.Filled    = false
+TargetRing.Visible   = false
 
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(1, 0)
-    corner.Parent = button
+--=========================================================
+--  ESP SYSTEM
+--=========================================================
+local ESP = {}
 
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromRGB(95, 115, 150)
-    stroke.Thickness = 1.5
-    stroke.Parent = button
+local SKELETON_R15 = {
+    {"Head","UpperTorso"},
+    {"UpperTorso","LowerTorso"},
+    {"UpperTorso","LeftUpperArm"},{"LeftUpperArm","LeftLowerArm"},{"LeftLowerArm","LeftHand"},
+    {"UpperTorso","RightUpperArm"},{"RightUpperArm","RightLowerArm"},{"RightLowerArm","RightHand"},
+    {"LowerTorso","LeftUpperLeg"},{"LeftUpperLeg","LeftLowerLeg"},{"LeftLowerLeg","LeftFoot"},
+    {"LowerTorso","RightUpperLeg"},{"RightUpperLeg","RightLowerLeg"},{"RightLowerLeg","RightFoot"},
+}
+local SKELETON_R6 = {
+    {"Head","Torso"},
+    {"Torso","Left Arm"},{"Torso","Right Arm"},
+    {"Torso","Left Leg"},{"Torso","Right Leg"},
+}
 
-    -- ลากแบบแยก Tap vs Drag ชัดเจนบนมือถือ
-    local dragging = false
-    local moved = false
-    local dragStart = Vector2.zero
-    local startPos = UDim2.new()
+local function newESP()
+    local t = {
+        box        = Drawing.new("Square"),
+        boxFill    = Drawing.new("Square"),
+        name       = Drawing.new("Text"),
+        dist       = Drawing.new("Text"),
+        weapon     = Drawing.new("Text"),
+        healthBar  = Drawing.new("Square"),
+        healthFill = Drawing.new("Square"),
+        healthText = Drawing.new("Text"),
+        tracer     = Drawing.new("Line"),
+        headDot    = Drawing.new("Circle"),
+        skeleton   = {},
+    }
+    for i = 1, 14 do
+        local l = Drawing.new("Line")
+        l.Thickness = 1
+        l.Color     = Color3.fromRGB(255, 255, 255)
+        l.Visible   = false
+        t.skeleton[i] = l
+    end
+    t.box.Thickness = 1.5
+    t.box.Color     = Color3.fromRGB(255, 255, 255)
+    t.box.Filled    = false
 
-    button.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            moved = false
-            dragStart = Vector2.new(input.Position.X, input.Position.Y)
-            startPos = button.Position
+    t.boxFill.Color  = Color3.fromRGB(124, 106, 255)
+    t.boxFill.Filled = true
+
+    t.name.Size    = 14
+    t.name.Center  = true
+    t.name.Outline = true
+    t.name.Color   = Color3.fromRGB(255, 255, 255)
+    t.name.Font    = 2
+
+    t.dist.Size    = 12
+    t.dist.Center  = true
+    t.dist.Outline = true
+    t.dist.Color   = Color3.fromRGB(200, 200, 220)
+    t.dist.Font    = 2
+
+    t.weapon.Size    = 11
+    t.weapon.Center  = true
+    t.weapon.Outline = true
+    t.weapon.Color   = Color3.fromRGB(255, 200, 100)
+    t.weapon.Font    = 2
+
+    t.healthBar.Thickness = 1
+    t.healthBar.Color     = Color3.fromRGB(0, 0, 0)
+    t.healthBar.Filled    = true
+
+    t.healthFill.Thickness = 1
+    t.healthFill.Color     = Color3.fromRGB(0, 255, 0)
+    t.healthFill.Filled    = true
+
+    t.healthText.Size    = 11
+    t.healthText.Center  = true
+    t.healthText.Outline = true
+    t.healthText.Color   = Color3.fromRGB(255, 255, 255)
+    t.healthText.Font    = 2
+
+    t.tracer.Thickness = 1
+    t.tracer.Color     = Color3.fromRGB(124, 106, 255)
+
+    t.headDot.Radius    = 3
+    t.headDot.NumSides  = 16
+    t.headDot.Filled    = true
+    t.headDot.Color     = Color3.fromRGB(255, 80, 80)
+    t.headDot.Thickness = 1
+
+    return t
+end
+
+local function hideESP(e)
+    e.box.Visible = false
+    e.boxFill.Visible = false
+    e.name.Visible = false
+    e.dist.Visible = false
+    e.weapon.Visible = false
+    e.healthBar.Visible = false
+    e.healthFill.Visible = false
+    e.healthText.Visible = false
+    e.tracer.Visible = false
+    e.headDot.Visible = false
+    for i = 1, #e.skeleton do e.skeleton[i].Visible = false end
+end
+
+local function updateESP()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p == LP then continue end
+
+        local e = ESP[p]
+        if not e then e = newESP(); ESP[p] = e end
+
+        if not Config.ESP.Enabled then hideESP(e); continue end
+
+        local char = p.Character
+        local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+        local head = char and char:FindFirstChild("Head")
+        local hum  = char and char:FindFirstChildOfClass("Humanoid")
+        if not char or not hrp or not head or not hum or hum.Health <= 0 then
+            hideESP(e); continue
         end
-    end)
 
-    UserInputService.InputChanged:Connect(function(input)
-        if not dragging then return end
-        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-            local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
-            if delta.Magnitude > 8 then
-                moved = true
-            end
-            button.Position = UDim2.new(
-                startPos.X.Scale,
-                startPos.X.Offset + delta.X,
-                startPos.Y.Scale,
-                startPos.Y.Offset + delta.Y
+        local topV, onTop = Camera:WorldToViewportPoint(head.Position + Vector3.new(0, 0.5, 0))
+        local botV, onBot = Camera:WorldToViewportPoint(hrp.Position  - Vector3.new(0, 3,   0))
+        if not onTop or not onBot or topV.Z <= 0 or botV.Z <= 0 then
+            hideESP(e); continue
+        end
+
+        local top = Vector2.new(topV.X, topV.Y)
+        local bot = Vector2.new(botV.X, botV.Y)
+        local h   = bot.Y - top.Y
+        local w   = h * 0.55
+
+        if Config.ESP.Box then
+            e.box.Visible  = true
+            e.box.Size     = Vector2.new(w, h)
+            e.box.Position = Vector2.new(top.X - w/2, top.Y)
+        else
+            e.box.Visible = false
+        end
+
+        if Config.ESP.BoxFilled then
+            e.boxFill.Visible      = true
+            e.boxFill.Size         = Vector2.new(w, h)
+            e.boxFill.Position     = Vector2.new(top.X - w/2, top.Y)
+            e.boxFill.Transparency = 0.85
+        else
+            e.boxFill.Visible = false
+        end
+
+        if Config.ESP.Name then
+            e.name.Visible  = true
+            e.name.Text     = p.DisplayName
+            e.name.Position = Vector2.new(top.X, top.Y - 17)
+        else
+            e.name.Visible = false
+        end
+
+        if Config.ESP.Distance then
+            local d = (Camera.CFrame.Position - hrp.Position).Magnitude
+            e.dist.Visible  = true
+            e.dist.Text     = string.format("[%d]", math.floor(d))
+            e.dist.Position = Vector2.new(top.X, bot.Y + 2)
+        else
+            e.dist.Visible = false
+        end
+
+        if Config.ESP.Health then
+            local pct = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+            e.healthBar.Visible  = true
+            e.healthBar.Size     = Vector2.new(3, h)
+            e.healthBar.Position = Vector2.new(top.X - w/2 - 6, top.Y)
+
+            e.healthFill.Visible  = true
+            e.healthFill.Size     = Vector2.new(3, h * pct)
+            e.healthFill.Position = Vector2.new(top.X - w/2 - 6, top.Y + h * (1 - pct))
+            e.healthFill.Color    = Color3.fromRGB(
+                math.floor(255 * (1 - pct)),
+                math.floor(255 * pct),
+                40
             )
-        end
-    end)
 
-    button.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            if dragging and not moved then
-                mobileVisible = not mobileVisible
-                setMobileToggleState(mobileVisible)
-                pcall(function()
-                    Window:Minimize()
-                end)
+            e.healthText.Visible  = true
+            e.healthText.Text     = tostring(math.floor(hum.Health))
+            e.healthText.Position = Vector2.new(top.X - w/2 - 18, top.Y + h/2 - 6)
+        else
+            e.healthBar.Visible = false
+            e.healthFill.Visible = false
+            e.healthText.Visible = false
+        end
+
+        if Config.ESP.Tracer then
+            local vp = Camera.ViewportSize
+            e.tracer.Visible = true
+            e.tracer.From    = Vector2.new(vp.X/2, vp.Y)
+            e.tracer.To      = Vector2.new(top.X, top.Y)
+        else
+            e.tracer.Visible = false
+        end
+
+        if Config.ESP.HeadDot then
+            e.headDot.Visible = true
+            e.headDot.Center  = Vector2.new(topV.X, topV.Y)
+        else
+            e.headDot.Visible = false
+        end
+
+        if Config.ESP.Weapon then
+            local tool = char:FindFirstChildOfClass("Tool")
+            if tool then
+                e.weapon.Visible  = true
+                e.weapon.Text     = tool.Name
+                e.weapon.Position = Vector2.new(top.X, bot.Y + 16)
+            else
+                e.weapon.Visible = false
             end
-            dragging = false
+        else
+            e.weapon.Visible = false
         end
-    end)
-end
 
-CreateMobileToggle()
-
--- ================== SHARED CONFIG & STATE ==================
-local GIFT_CONFIG = {
-    FolderName = "Gifts",
-    PostTpDelay = 0.15,      -- หน่วงหลังวาร์ปก่อนเริ่มเก็บ
-    MinHoldTime = 0.45,      -- ขั้นต่ำเวลากดค้าง
-    NextItemDelay = 0.20,    -- หน่วงหลังเก็บก่อนไปชิ้นถัดไป
-    PollStep = 0.05,         -- ความถี่เช็กสถานะ
-    MaxWaitDespawn = 0.35,   -- รอสูงสุดดูว่าของหาย/ปิด Prompt หรือยัง
-    MaxRetryPerGift = 2,     -- ลองซ้ำสูงสุดต่อชิ้น
-    HeightOffset = 3.0,      -- ระยะเยื้องแนวตั้งตอนวาร์ป
-    ReturnOnFinish = true    -- กลับจุดเดิมเมื่อจบ/ปิด
-}
-
-local autoGiftRunning = false
-local autoGiftSessionId = 0
-local savedOriginCFrame = nil
-local lastErrorText = "None"
-local collectedTotal = 0
-local skippedTotal = 0
-
--- ================== MAIN TAB ==================
-Tabs.Main:AddSection("Auto Gift")
-
-local GiftStatusParagraph = Tabs.Main:AddParagraph({
-    Title = "Auto Gift Status",
-    Content = "Idle • Ready"
-})
-
-local GiftMetricsParagraph = Tabs.Main:AddParagraph({
-    Title = "Session Metrics",
-    Content = "Collected: 0 | Skipped: 0 | Last Error: None"
-})
-
-local function refreshMetrics(currentItem)
-    local itemLabel = currentItem and (" | Item: " .. currentItem) or ""
-    GiftMetricsParagraph:SetDesc(string.format(
-        "Collected: %d | Skipped: %d%s | Last Error: %s",
-        collectedTotal,
-        skippedTotal,
-        itemLabel,
-        lastErrorText
-    ))
-end
-
-local function getRootPart()
-    local character = LocalPlayer.Character
-    if not character then return nil end
-    return character:FindFirstChild("HumanoidRootPart")
-end
-
-local function findPrompt(gift)
-    if not gift or not gift.Parent then return nil end
-    if gift:IsA("ProximityPrompt") then
-        return gift
-    end
-    return gift:FindFirstChildWhichIsA("ProximityPrompt", true)
-end
-
-local function getPromptWorldCFrame(prompt)
-    local parent = prompt and prompt.Parent
-    if not parent then return nil end
-
-    if parent:IsA("Attachment") then
-        return parent.WorldCFrame * CFrame.new(0, math.max(1.2, GIFT_CONFIG.HeightOffset * 0.5), 0)
-    elseif parent:IsA("BasePart") then
-        return parent.CFrame * CFrame.new(0, GIFT_CONFIG.HeightOffset, 0)
-    end
-    return nil
-end
-
-local function getGiftTargetCFrame(gift, prompt)
-    local promptCF = getPromptWorldCFrame(prompt)
-    if promptCF then
-        return promptCF
-    end
-
-    if gift:IsA("BasePart") then
-        return gift.CFrame * CFrame.new(0, GIFT_CONFIG.HeightOffset, 0)
-    elseif gift:IsA("Model") then
-        return gift:GetPivot() * CFrame.new(0, GIFT_CONFIG.HeightOffset, 0)
-    end
-    return nil
-end
-
-local function snapCharacter(root, targetCF)
-    if not root or not targetCF then return end
-    root.AssemblyLinearVelocity = Vector3.zero
-    root.AssemblyAngularVelocity = Vector3.zero
-    root.CFrame = CFrame.lookAt(targetCF.Position, targetCF.Position + targetCF.LookVector)
-end
-
-local function returnToOrigin()
-    if not GIFT_CONFIG.ReturnOnFinish then return end
-    local root = getRootPart()
-    if savedOriginCFrame and root then
-        pcall(function()
-            snapCharacter(root, savedOriginCFrame)
-        end)
+        if Config.ESP.Skeleton then
+            local rig = hum.RigType == Enum.HumanoidRigType.R15 and SKELETON_R15 or SKELETON_R6
+            for i = 1, #e.skeleton do e.skeleton[i].Visible = false end
+            for i, pair in ipairs(rig) do
+                local a = char:FindFirstChild(pair[1])
+                local b = char:FindFirstChild(pair[2])
+                if a and b and e.skeleton[i] then
+                    local aS, aV = Camera:WorldToViewportPoint(a.Position)
+                    local bS, bV = Camera:WorldToViewportPoint(b.Position)
+                    if aV and bV and aS.Z > 0 and bS.Z > 0 then
+                        e.skeleton[i].Visible = true
+                        e.skeleton[i].From    = Vector2.new(aS.X, aS.Y)
+                        e.skeleton[i].To      = Vector2.new(bS.X, bS.Y)
+                    else
+                        e.skeleton[i].Visible = false
+                    end
+                end
+            end
+        else
+            for i = 1, #e.skeleton do e.skeleton[i].Visible = false end
+        end
     end
 end
 
-local function triggerGiftPrompt(prompt, sessionId)
-    if not prompt or not prompt.Parent or not prompt.Enabled then
+--=========================================================
+--  AIMBOT
+--=========================================================
+local function isVisible(targetPart, targetChar)
+    local origin = Camera.CFrame.Position
+    local dir    = targetPart.Position - origin
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {LP.Character, targetChar}
+    return Workspace:Raycast(origin, dir, params) == nil
+end
+
+local function getLPHrp()
+    local c = LP.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local function validateTarget(t)
+    if not t or not t.player or not t.player.Character then return false end
+
+    local char = t.player.Character
+    local head = char:FindFirstChild("Head")
+    local hrp  = char:FindFirstChild("HumanoidRootPart")
+    local hum  = char:FindFirstChildOfClass("Humanoid")
+    if not head or not hrp or not hum or hum.Health <= 0 then return false end
+
+    if Config.Aimbot.TeamCheck and t.player.Team == LP.Team then return false end
+
+    -- Range check
+    local lp = getLPHrp()
+    if lp then
+        local dist = (lp.Position - hrp.Position).Magnitude
+        if dist < Config.Aimbot.MinRange or dist > Config.Aimbot.MaxRange then
+            return false
+        end
+    end
+
+    -- FOV check
+    local part = Config.Aimbot.LockHead and head or hrp
+    local sp, onScreen = Camera:WorldToViewportPoint(part.Position)
+    if not onScreen or sp.Z <= 0 then return false end
+
+    local center = getCenter()
+    if (Vector2.new(sp.X, sp.Y) - center).Magnitude > Config.Aimbot.FOV then
         return false
     end
 
-    local rawHold = prompt.HoldDuration or 0
-    local holdDuration = math.max(rawHold, GIFT_CONFIG.MinHoldTime)
-
-    if typeof(fireproximityprompt) == "function" then
-        local ok, err = pcall(function()
-            fireproximityprompt(prompt)
-        end)
-        if not ok then
-            lastErrorText = "fireproximityprompt"
-        end
-    end
-
-    pcall(function()
-        prompt:InputHoldBegin()
-    end)
-
-    local elapsed = 0
-    local targetWait = math.min(holdDuration, 0.65)
-    while elapsed < targetWait and autoGiftRunning and sessionId == autoGiftSessionId do
-        if not prompt.Parent or not prompt.Enabled then
-            break
-        end
-        task.wait(GIFT_CONFIG.PollStep)
-        elapsed += GIFT_CONFIG.PollStep
-    end
-
-    pcall(function()
-        prompt:InputHoldEnd()
-    end)
+    -- Visibility
+    if Config.Aimbot.VisibleOnly and not isVisible(part, char) then return false end
 
     return true
 end
 
-local function waitUntilCollected(gift, prompt, sessionId)
-    local elapsed = 0
-    while elapsed < GIFT_CONFIG.MaxWaitDespawn and autoGiftRunning and sessionId == autoGiftSessionId do
-        if not gift.Parent then
-            return true
-        end
-        if prompt and (not prompt.Parent or not prompt.Enabled) then
-            return true
-        end
-        task.wait(GIFT_CONFIG.PollStep)
-        elapsed += GIFT_CONFIG.PollStep
+local function getTarget()
+    -- Sticky target first
+    if State.stickyTarget and validateTarget(State.stickyTarget) then
+        return State.stickyTarget
     end
-    return false
+    State.stickyTarget = nil
+
+    -- Find new target
+    local center = getCenter()
+    local best, bestD = nil, math.huge
+    local lp = getLPHrp()
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p == LP then continue end
+        if Config.Aimbot.TeamCheck and p.Team == LP.Team then continue end
+
+        local char = p.Character
+        if not char then continue end
+
+        local head = char:FindFirstChild("Head")
+        local hrp  = char:FindFirstChild("HumanoidRootPart")
+        local hum  = char:FindFirstChildOfClass("Humanoid")
+        if not head or not hrp or not hum or hum.Health <= 0 then continue end
+
+        -- Range check
+        if lp then
+            local dist = (lp.Position - hrp.Position).Magnitude
+            if dist < Config.Aimbot.MinRange or dist > Config.Aimbot.MaxRange then
+                continue
+            end
+        end
+
+        local part = Config.Aimbot.LockHead and head or hrp
+        local sp, onScreen = Camera:WorldToViewportPoint(part.Position)
+        if not onScreen or sp.Z <= 0 then continue end
+
+        local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+        if d > Config.Aimbot.FOV then continue end
+
+        if Config.Aimbot.VisibleOnly and not isVisible(part, char) then continue end
+
+        if d < bestD then
+            bestD = d
+            best  = { player = p, char = char, hum = hum }
+        end
+    end
+
+    if best then
+        State.stickyTarget = best
+    end
+    return best
 end
 
-local function runAutoGift(sessionId)
-    local root = getRootPart()
-    if not root then
-        lastErrorText = "NoRootPart"
-        GiftStatusParagraph:SetDesc("ไม่พบ HumanoidRootPart")
-        refreshMetrics(nil)
-        autoGiftRunning = false
-        return
+local function aimAt(target)
+    if not target or not target.player or not target.player.Character then return end
+    local char = target.player.Character
+    local part = Config.Aimbot.LockHead
+        and char:FindFirstChild("Head")
+        or  char:FindFirstChild("HumanoidRootPart")
+    if not part then return end
+
+    local pos = part.Position
+    if Config.Aimbot.Prediction > 0 then
+        local vel = part.AssemblyLinearVelocity
+        pos = pos + vel * Config.Aimbot.Prediction
     end
 
-    local giftsFolder = workspace:FindFirstChild(GIFT_CONFIG.FolderName)
-    if not giftsFolder then
-        lastErrorText = "MissingGiftsFolder"
-        GiftStatusParagraph:SetDesc("ไม่พบโฟลเดอร์ workspace." .. GIFT_CONFIG.FolderName)
-        refreshMetrics(nil)
-        autoGiftRunning = false
-        return
-    end
-
-    savedOriginCFrame = root.CFrame
-    collectedTotal = 0
-    skippedTotal = 0
-    lastErrorText = "None"
-
-    while autoGiftRunning and sessionId == autoGiftSessionId do
-        local gifts = giftsFolder:GetChildren()
-        if #gifts == 0 then
-            GiftStatusParagraph:SetDesc("เก็บครบทุกชิ้นแล้ว — กำลังกลับจุดเดิม")
-            refreshMetrics(nil)
-            break
-        end
-
-        local collectedAny = false
-
-        for _, gift in ipairs(gifts) do
-            if not autoGiftRunning or sessionId ~= autoGiftSessionId then break end
-            if not gift.Parent then continue end
-
-            root = getRootPart()
-            if not root then
-                lastErrorText = "CharacterLost"
-                break
-            end
-
-            local prompt = findPrompt(gift)
-            local targetCF = getGiftTargetCFrame(gift, prompt)
-            if targetCF then
-                snapCharacter(root, targetCF)
-                GiftStatusParagraph:SetDesc("กำลังเก็บ: " .. gift.Name)
-                refreshMetrics(gift.Name)
-                task.wait(GIFT_CONFIG.PostTpDelay)
-            end
-
-            if prompt and prompt.Enabled then
-                triggerGiftPrompt(prompt, sessionId)
-                local done = waitUntilCollected(gift, prompt, sessionId)
-
-                local retries = 0
-                while not done and retries < GIFT_CONFIG.MaxRetryPerGift and autoGiftRunning and sessionId == autoGiftSessionId do
-                    retries += 1
-                    root = getRootPart()
-                    prompt = findPrompt(gift)
-                    targetCF = getGiftTargetCFrame(gift, prompt)
-                    if root and targetCF then
-                        snapCharacter(root, targetCF)
-                    end
-                    if prompt and prompt.Enabled then
-                        triggerGiftPrompt(prompt, sessionId)
-                        done = waitUntilCollected(gift, prompt, sessionId)
-                    else
-                        done = true
-                    end
-                end
-
-                if done then
-                    collectedTotal += 1
-                    collectedAny = true
-                else
-                    skippedTotal += 1
-                    lastErrorText = "RetryExceeded:" .. gift.Name
-                end
-                refreshMetrics(gift.Name)
-            else
-                task.wait(0.15)
-            end
-
-            if not autoGiftRunning or sessionId ~= autoGiftSessionId then break end
-            task.wait(GIFT_CONFIG.NextItemDelay)
-        end
-
-        local remaining = giftsFolder:GetChildren()
-        if #remaining == 0 then
-            GiftStatusParagraph:SetDesc("เก็บครบทุกชิ้นแล้ว — วาร์ปกลับจุดเดิม")
-            refreshMetrics(nil)
-            break
-        elseif not collectedAny then
-            task.wait(0.4)
-        end
-    end
-
-    if sessionId == autoGiftSessionId then
-        autoGiftRunning = false
-        returnToOrigin()
-        GiftStatusParagraph:SetDesc("หยุดทำงานแล้ว")
-        refreshMetrics(nil)
-    end
+    local camPos = Camera.CFrame.Position
+    local lookAt = CFrame.lookAt(camPos, pos)
+    Camera.CFrame = Camera.CFrame:Lerp(lookAt, Config.Aimbot.Smoothness)
 end
 
-local AutoGiftToggle = Tabs.Main:AddToggle("AutoGiftToggle", {
-    Title = "Auto Gift (Paced + Retry)",
-    Default = false
-})
-
-AutoGiftToggle:OnChanged(function(state)
-    if state then
-        autoGiftSessionId += 1
-        local currentSession = autoGiftSessionId
-        autoGiftRunning = true
-        GiftStatusParagraph:SetDesc("กำลังเริ่ม...")
-        task.spawn(function()
-            runAutoGift(currentSession)
+--=========================================================
+--  ANTI-AFK
+--=========================================================
+local function setupAntiAFK()
+    pcall(function()
+        local vu = game:GetService("VirtualUser")
+        LP.Idled:Connect(function()
+            if not Config.Misc.AntiAFK then return end
+            vu:Button2Down(Vector2.new(0,0), Camera.CFrame)
+            task.wait(1)
+            vu:Button2Up(Vector2.new(0,0), Camera.CFrame)
         end)
-    else
-        autoGiftSessionId += 1
-        autoGiftRunning = false
-        GiftStatusParagraph:SetDesc("กำลังหยุดและวาร์ปกลับ...")
-        returnToOrigin()
-        refreshMetrics(nil)
-    end
-end)
+    end)
+end
 
-Tabs.Main:AddButton({
-    Title = "Save Current Origin",
-    Description = "บันทึกตำแหน่งปัจจุบันเป็นจุดกลับหลัก",
-    Callback = function()
-        local root = getRootPart()
-        if root then
-            savedOriginCFrame = root.CFrame
-            GiftStatusParagraph:SetDesc("บันทึกจุดกลับหลักเรียบร้อย")
-        else
-            lastErrorText = "NoRootPart"
-            refreshMetrics(nil)
+--=========================================================
+--  CONFIG SAVE / LOAD
+--=========================================================
+local function checkFileIO()
+    local ok = pcall(function()
+        if not (writefile and readfile and isfile) then error("no io") end
+        local _ = isfile(CONFIG_FILE)
+    end)
+    State.hasFileIO = ok
+end
+
+local function saveConfig()
+    if not State.hasFileIO then return end
+    pcall(function()
+        writefile(CONFIG_FILE, HttpService:JSONEncode(Config))
+    end)
+end
+
+local function loadConfig()
+    if not State.hasFileIO then return end
+    pcall(function()
+        if isfile(CONFIG_FILE) then
+            local data = readfile(CONFIG_FILE)
+            if data and data ~= "" then
+                local loaded = HttpService:JSONDecode(data)
+                for sec, tbl in pairs(loaded) do
+                    if Config[sec] and type(tbl) == "table" then
+                        for k, v in pairs(tbl) do
+                            if Config[sec][k] ~= nil then
+                                Config[sec][k] = v
+                            end
+                        end
+                    end
+                end
+            end
         end
-    end
-})
+    end)
+end
 
-Tabs.Main:AddButton({
-    Title = "Return To Origin Now",
-    Description = "วาร์ปกลับจุดเริ่มต้นที่บันทึกไว้ทันที",
-    Callback = function()
-        returnToOrigin()
-        GiftStatusParagraph:SetDesc("วาร์ปกลับจุดเดิมแล้ว")
-    end
-})
+--=========================================================
+--  UI HELPERS
+--=========================================================
+local function makeToggle(parent, label, initial, cb)
+    local row = Instance.new("Frame")
+    row.Size                   = UDim2.new(1, -20, 0, 34)
+    row.BackgroundTransparency = 1
+    row.Parent                 = parent
 
--- ================== TELEPORT TAB (READY FOR WORKSPACE TARGETS) ==================
-Tabs.Teleport:AddSection("Quick Actions")
+    local lbl = Instance.new("TextLabel")
+    lbl.Size                   = UDim2.new(1, -60, 1, 0)
+    lbl.Position               = UDim2.new(0, 10, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text                   = label
+    lbl.TextColor3             = Theme.text
+    lbl.Font                   = Enum.Font.Gotham
+    lbl.TextSize               = 13
+    lbl.TextXAlignment         = Enum.TextXAlignment.Left
+    lbl.Parent                 = row
 
-local TpStatusParagraph = Tabs.Teleport:AddParagraph({
-    Title = "Scan Summary",
-    Content = "ยังไม่ได้สแกนโฟลเดอร์เป้าหมาย"
-})
+    local sw = Instance.new("Frame")
+    sw.Size             = UDim2.new(0, 42, 0, 22)
+    sw.Position         = UDim2.new(1, -52, 0.5, -11)
+    sw.BackgroundColor3 = initial and Theme.accent or Theme.panel2
+    sw.BorderSizePixel  = 0
+    sw.Parent           = row
+    Instance.new("UICorner", sw).CornerRadius = UDim.new(1, 0)
 
-Tabs.Teleport:AddButton({
-    Title = "Scan Gifts Folder Count",
-    Description = "นับจำนวน Instance ใน workspace.Gifts",
-    Callback = function()
-        local folder = workspace:FindFirstChild(GIFT_CONFIG.FolderName)
-        if not folder then
-            TpStatusParagraph:SetDesc("ไม่พบ workspace." .. GIFT_CONFIG.FolderName)
-            return
-        end
-        local children = folder:GetChildren()
-        TpStatusParagraph:SetDesc(string.format("พบ %d รายการใน workspace.%s", #children, GIFT_CONFIG.FolderName))
-    end
-})
+    local knob = Instance.new("Frame")
+    knob.Size             = UDim2.new(0, 18, 0, 18)
+    knob.Position         = initial and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
+    knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    knob.BorderSizePixel  = 0
+    knob.Parent           = sw
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
--- ================== AUTO TAB (PACING & RETRY TUNING) ==================
-Tabs.Auto:AddSection("Gift Pacing Controls")
+    local btn = Instance.new("TextButton")
+    btn.Size                   = UDim2.new(1, 0, 1, 0)
+    btn.BackgroundTransparency = 1
+    btn.Text                   = ""
+    btn.Active                 = true
+    btn.Parent                 = row
 
-Tabs.Auto:AddSlider("PostTpDelaySlider", {
-    Title = "Post-TP Delay (s)",
-    Default = GIFT_CONFIG.PostTpDelay,
-    Min = 0.05,
-    Max = 0.60,
-    Rounding = 2,
-    Callback = function(value)
-        GIFT_CONFIG.PostTpDelay = value
-    end
-})
+    local cur = initial
+    btn.MouseButton1Click:Connect(function()
+        cur = not cur
+        tween(sw, {BackgroundColor3 = cur and Theme.accent or Theme.panel2}, 0.18)
+        tween(knob, {Position = cur and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)}, 0.18)
+        cb(cur)
+    end)
+end
 
-Tabs.Auto:AddSlider("MinHoldTimeSlider", {
-    Title = "Min Hold Time (s)",
-    Default = GIFT_CONFIG.MinHoldTime,
-    Min = 0.15,
-    Max = 1.20,
-    Rounding = 2,
-    Callback = function(value)
-        GIFT_CONFIG.MinHoldTime = value
-    end
-})
+local function makeSlider(parent, label, min, max, initial, cb)
+    local row = Instance.new("Frame")
+    row.Size                   = UDim2.new(1, -20, 0, 46)
+    row.BackgroundTransparency = 1
+    row.Parent                 = parent
 
-Tabs.Auto:AddSlider("NextItemDelaySlider", {
-    Title = "Next Item Delay (s)",
-    Default = GIFT_CONFIG.NextItemDelay,
-    Min = 0.05,
-    Max = 0.80,
-    Rounding = 2,
-    Callback = function(value)
-        GIFT_CONFIG.NextItemDelay = value
-    end
-})
+    local lbl = Instance.new("TextLabel")
+    lbl.Size                   = UDim2.new(1, -70, 0, 18)
+    lbl.Position               = UDim2.new(0, 10, 0, 4)
+    lbl.BackgroundTransparency = 1
+    lbl.Text                   = label
+    lbl.TextColor3             = Theme.text
+    lbl.Font                   = Enum.Font.Gotham
+    lbl.TextSize               = 13
+    lbl.TextXAlignment         = Enum.TextXAlignment.Left
+    lbl.Parent                 = row
 
-Tabs.Auto:AddSlider("MaxRetrySlider", {
-    Title = "Max Retry Per Item",
-    Default = GIFT_CONFIG.MaxRetryPerGift,
-    Min = 0,
-    Max = 5,
-    Rounding = 0,
-    Callback = function(value)
-        GIFT_CONFIG.MaxRetryPerGift = value
-    end
-})
+    local val = Instance.new("TextLabel")
+    val.Size                   = UDim2.new(0, 60, 0, 18)
+    val.Position               = UDim2.new(1, -70, 0, 4)
+    val.BackgroundTransparency = 1
+    val.Text                   = tostring(initial)
+    val.TextColor3             = Theme.accent
+    val.Font                   = Enum.Font.GothamBold
+    val.TextSize               = 12
+    val.TextXAlignment         = Enum.TextXAlignment.Right
+    val.Parent                 = row
 
-Tabs.Auto:AddToggle("ReturnOnFinishToggle", {
-    Title = "Return To Origin On Finish/Stop",
-    Default = GIFT_CONFIG.ReturnOnFinish
-}):OnChanged(function(state)
-    GIFT_CONFIG.ReturnOnFinish = state
-end)
+    local barBg = Instance.new("Frame")
+    barBg.Size             = UDim2.new(1, -20, 0, 8)
+    barBg.Position         = UDim2.new(0, 10, 0, 28)
+    barBg.BackgroundColor3 = Theme.panel2
+    barBg.BorderSizePixel  = 0
+    barBg.Active           = true
+    barBg.Parent           = row
+    Instance.new("UICorner", barBg).CornerRadius = UDim.new(1, 0)
 
--- ================== SETTINGS TAB ==================
-Tabs.Settings:AddSection("Hub Controls")
+    local ratio = (initial - min) / (max - min)
 
-Tabs.Settings:AddInput("GiftsFolderInput", {
-    Title = "Gifts Folder Name",
-    Default = GIFT_CONFIG.FolderName,
-    Placeholder = "Gifts",
-    Finished = true,
-    Callback = function(text)
-        if text and text ~= "" then
-            GIFT_CONFIG.FolderName = text
-        end
-    end
-})
+    local fill = Instance.new("Frame")
+    fill.Size             = UDim2.new(ratio, 0, 1, 0)
+    fill.BackgroundColor3 = Theme.accent
+    fill.BorderSizePixel  = 0
+    fill.Parent           = barBg
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
 
-SaveManager:SetLibrary(Fluent)
-InterfaceManager:SetLibrary(Fluent)
-SaveManager:IgnoreThemeSettings()
-SaveManager:SetIgnoreIndexes({})
-InterfaceManager:SetFolder("ClientHubV2")
-SaveManager:SetFolder("ClientHubV2/Config")
-InterfaceManager:BuildInterfaceSection(Tabs.Settings)
-SaveManager:BuildConfigSection(Tabs.Settings)
+    local knob = Instance.new("Frame")
+    knob.Size             = UDim2.new(0, 14, 0, 14)
+    knob.Position         = UDim2.new(ratio, -7, 0.5, -7)
+    knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    knob.BorderSizePixel  = 0
+    knob.Parent           = barBg
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
-Window:SelectTab(1)
-SaveManager:LoadAutoloadConfig()
+    local hit = Instance.new("TextButton")
+    hit.Size                   = UDim2.new(1, 0, 1, 0)
+    hit.BackgroundTransparency = 1
+    hit.Text                   = ""
+    hit.Active                 = true
+    hit.Parent                 = row
+
+    local dragging = false
+    local function setVal(x)
+        local rel = math.clamp((x - barBg.AbsolutePosition.X
